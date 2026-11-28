@@ -1,7 +1,10 @@
 // Світло (електрика) — за датчиком батареї (role: 'heater'): опалення працює лише тоді, коли є світло.
 //
 // Правило (затверджене) — лише відносні зміни, без конкретних температур:
-//  • за 3 заміри (3 проміжки між 4 точками, ≈15 хв) батарея впала на ≥ POWER_STEP° — світло зникло; виросла — з'явилось;
+//  • світло з'явилось: за 3 заміри (3 проміжки між 4 точками, ≈15 хв) батарея виросла на ≥ POWER_STEP°;
+//  • світло зникло: за 3 заміри батарея втратила ≥ DROP_SHARE своєї різниці з кімнатою (батарея − кімната),
+//    але не менше MIN_DROP° (щоб шум холодної батареї не перемикав стан); без даних кімнати — ≥ POWER_STEP°.
+//    Остигання сповільнюється, коли різниця менша, тому поріг у частках різниці, а не в градусах;
 //  • час події — точка зламу: останній замір «плато» перед різкою зміною;
 //  • повільний дрейф (остигання, проблеми на ТЕЦ тощо) стан не перемикає;
 //  • стан переходить з попереднього дня: якщо вчора закінчилось світлом і сьогодні різких стрибків не було — світло є
@@ -15,7 +18,30 @@
 
 export const POWER_STEP = 5;        // °C за 3 заміри
 export const SILENCE = 30 * 60000;  // тиша шлюзу / прогалина в даних
+export const DROP_SHARE = 0.10;     // частка різниці «батарея − кімната» за 3 заміри
+export const MIN_DROP = 2;          // °C за 3 заміри — найменший спад, що вважається вимкненням
 const MAX_SPAN = 25 * 60000;        // 3 проміжки мають вкладатися в 25 хв (без пропусків)
+
+// Ряд батареї для визначення світла: { ts, t, r }, де r — температура кімнати в тому самому записі
+// (медіана решти датчиків: холодний датчик біля вікна чи гарячий біля батареї її не зсувають).
+export function heaterSeries(raw, heater) {
+  if (heater < 0 || !raw[heater]) return [];
+  const rows = new Map();
+  raw.forEach((arr, k) => { if (k !== heater) for (const p of arr) (rows.get(p.ts) || rows.set(p.ts, []).get(p.ts)).push(p.t); });
+  return raw[heater].map((p) => {
+    const v = rows.get(p.ts);
+    if (!v || !v.length) return p;
+    v.sort((a, b) => a - b);
+    const m = v.length >> 1;
+    return { ts: p.ts, t: p.t, r: v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2 };
+  });
+}
+
+// Чи це вимкнення: спад d (від'ємний) від точки p (початок відрізка)
+function isDrop(d, p) {
+  if (p.r == null) return d <= -POWER_STEP;
+  return d <= -Math.max(MIN_DROP, DROP_SHARE * (p.t - p.r));
+}
 
 // Події з ряду замірів { ts, t } (відсортованих). Повертає [{ ts, s, gap? }]: s — стан, що почався в момент ts.
 export function powerEvents(arr, prior = null) {
@@ -27,13 +53,13 @@ export function powerEvents(arr, prior = null) {
     if (arr[i].ts - arr[i - 1].ts > SILENCE) {
       ev.push({ ts: arr[i - 1].ts, s: 'unk', gap: true }); state = 'unk';
       const d = arr[i].t - arr[i - 1].t;
-      const after = d <= -POWER_STEP ? 'off' : d >= POWER_STEP ? 'on' : known;
+      const after = isDrop(d, arr[i - 1]) ? 'off' : d >= POWER_STEP ? 'on' : known;
       if (after) set(arr[i].ts, after);
       continue;
     }
     if (i < 3 || arr[i].ts - arr[i - 3].ts > MAX_SPAN) continue;
     const d = arr[i].t - arr[i - 3].t;
-    if (d <= -POWER_STEP || d >= POWER_STEP) {
+    if (isDrop(d, arr[i - 3]) || d >= POWER_STEP) {
       const s = d < 0 ? 'off' : 'on', sign = Math.sign(d);
       if (s === state) continue;
       // точка зламу: від останнього заміру йдемо назад, поки температура помітно змінювалась у той самий бік

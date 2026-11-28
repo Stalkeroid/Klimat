@@ -2,7 +2,7 @@
 // Тут лише «джерела правди» і дії над ними. Що й як показувати, кожен компонент вираховує сам ($derived),
 // тож при обертанні кімнати оновлюється тільки камера, а не список, панель чи кільце.
 import { SENSORS } from './config.js';
-import { powerTimeline, endState } from './power.js';
+import { powerTimeline, endState, heaterSeries } from './power.js';
 import { buildReal, buildDay, meanOf, latestOf, dayStartOf, getKey, saveKey, fetchFeeds, fetchDay, channelStart, isDemo } from './data.js';
 
 const empty = () => SENSORS.map(() => []);
@@ -19,7 +19,7 @@ async function priorState(key, dayStart) {
     const d = dayStartOf(dayStart - (k - 0.5) * 86400000);
     const res = await fetchDay(key, d);
     if (!res) break;
-    const s = endState(res.raw[HEATER] || []);
+    const s = endState(heaterSeries(res.raw, HEATER));
     if (s) { st = s; break; }
   }
   priorCache.set(id, st);
@@ -66,7 +66,7 @@ export class Store {
   power = $derived.by(() => {
     const from = this.archive ? this.day : dayStartOf(this.now);
     // наживо в даних є й учорашній вечір: беремо від 23:40, щоб подія на межі доби не загубилась
-    const arr = HEATER < 0 ? [] : this.raw[HEATER].filter((p) => p.ts >= from - 20 * 60000);
+    const arr = heaterSeries(this.raw, HEATER).filter((p) => p.ts >= from - 20 * 60000);
     return powerTimeline(arr, from, from + 86400000, this.archive ? null : this.now, this.powerPrior);
   });
   // батарея зараз гріє: світло є і вона гаряча (поза сезоном опалення теплих хвиль не буде)
