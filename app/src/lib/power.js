@@ -1,7 +1,9 @@
 // Світло (електрика) — за датчиком батареї (role: 'heater'): опалення працює лише тоді, коли є світло.
 //
 // Правило (затверджене) — лише відносні зміни, без конкретних температур:
-//  • світло з'явилось: за 3 заміри (3 проміжки між 4 точками, ≈15 хв) батарея виросла на ≥ POWER_STEP°;
+//  • світло з'явилось: за 3 заміри (3 проміжки між 4 точками, ≈15 хв) батарея виросла на ≥ POWER_STEP°,
+//    або (після засіченого вимкнення) відіграла ≥ RISE_SHARE того, що втратила за це вимкнення, але не менше MIN_DROP° —
+//    після короткого вимкнення батарея не встигає охолонути на 5°, тож і вирости на 5° не може;
 //  • світло зникло: за 3 заміри батарея втратила ≥ DROP_SHARE своєї різниці з кімнатою (батарея − кімната),
 //    але не менше MIN_DROP° (щоб шум холодної батареї не перемикав стан); без даних кімнати — ≥ POWER_STEP°.
 //    Остигання сповільнюється, коли різниця менша, тому поріг у частках різниці, а не в градусах;
@@ -19,7 +21,8 @@
 export const POWER_STEP = 5;        // °C за 3 заміри
 export const SILENCE = 30 * 60000;  // тиша шлюзу / прогалина в даних
 export const DROP_SHARE = 0.10;     // частка різниці «батарея − кімната» за 3 заміри
-export const MIN_DROP = 2;          // °C за 3 заміри — найменший спад, що вважається вимкненням
+export const MIN_DROP = 2;
+export const RISE_SHARE = 0.4;     // частка втраченого за вимкнення, яку батарея відіграла за 3 заміри          // °C за 3 заміри — найменший спад, що вважається вимкненням
 const MAX_SPAN = 25 * 60000;        // 3 проміжки мають вкладатися в 25 хв (без пропусків)
 
 // Ряд батареї для визначення світла: { ts, t, r }, де r — температура кімнати в тому самому записі
@@ -47,25 +50,29 @@ function isDrop(d, p) {
 export function powerEvents(arr, prior = null) {
   const ev = [];
   let state = prior === 'unk' ? null : prior, known = state;   // known — останній відомий стан (для прогалин)
+  let offT = null, low = Infinity;   // температура на початку вимкнення і найнижча відтоді
+  const isRise = (d) => d >= POWER_STEP || (state === 'off' && offT != null && d >= Math.max(MIN_DROP, RISE_SHARE * (offT - low)));
   const set = (ts, s, extra) => { if (s !== state) { ev.push(Object.assign({ ts, s }, extra)); state = s; } if (s !== 'unk') known = s; };
   for (let i = 1; i < arr.length; i++) {
+    if (state === 'off') low = Math.min(low, arr[i - 1].t);
     // прогалина: невідомо до наступного заміру; після неї — за різкою зміною через прогалину, інакше як було
     if (arr[i].ts - arr[i - 1].ts > SILENCE) {
       ev.push({ ts: arr[i - 1].ts, s: 'unk', gap: true }); state = 'unk';
       const d = arr[i].t - arr[i - 1].t;
-      const after = isDrop(d, arr[i - 1]) ? 'off' : d >= POWER_STEP ? 'on' : known;
+      const after = isDrop(d, arr[i - 1]) ? 'off' : isRise(d) ? 'on' : known;
       if (after) set(arr[i].ts, after);
       continue;
     }
     if (i < 3 || arr[i].ts - arr[i - 3].ts > MAX_SPAN) continue;
     const d = arr[i].t - arr[i - 3].t;
-    if (isDrop(d, arr[i - 3]) || d >= POWER_STEP) {
+    if (d < 0 ? isDrop(d, arr[i - 3]) : isRise(d)) {
       const s = d < 0 ? 'off' : 'on', sign = Math.sign(d);
       if (s === state) continue;
       // точка зламу: від останнього заміру йдемо назад, поки температура помітно змінювалась у той самий бік
       const floor = ev.length ? ev[ev.length - 1].ts : -Infinity;
       let j = i;
       while (j > 0 && arr[j - 1].ts > floor && arr[j].ts - arr[j - 1].ts <= SILENCE && (arr[j].t - arr[j - 1].t) * sign >= 0.3) j--;
+      if (s === 'off') { offT = arr[j].t; low = arr[j].t; }
       set(arr[j].ts, s);
     }
   }
