@@ -12,7 +12,8 @@
 //  • час події — точка зламу: останній замір «плато» перед різкою зміною;
 //  • повільний дрейф (остигання, проблеми на ТЕЦ тощо) стан не перемикає;
 //  • стан переходить з попереднього дня: якщо вчора закінчилось світлом і сьогодні різких стрибків не було — світло є
-//    (стан на початок доби — priorState у store.svelte.js);
+//    (стан на початок доби — priorState у store.svelte.js); вимкнення, що почалось учора, переходить разом
+//    з температурою на його початку, тож і сьогодні його завершує відносне правило, а не лише +5°;
 //  • наживо: якщо від шлюзу немає даних понад SILENCE, вважаємо, що світла немає (з останнього заміру до «зараз»);
 //    коли буфер шлюзу довантажиться, вирішує батарея;
 //  • в історії прогалина без даних понад SILENCE — «невідомо»; стан після неї — за зміною температури через прогалину,
@@ -50,10 +51,14 @@ function isDrop(d, p) {
 }
 
 // Події з ряду замірів { ts, t } (відсортованих). Повертає [{ ts, s, gap? }]: s — стан, що почався в момент ts.
+// prior — стан на початок ряду: 'on' | 'off' | 'unk' | null або { s, offT, low } (з endState попереднього ряду,
+// щоб вимкнення, яке почалось учора, можна було завершити за відносним правилом і сьогодні).
 export function powerEvents(arr, prior = null) {
   const ev = [];
-  let state = prior === 'unk' ? null : prior, known = state;   // known — останній відомий стан (для прогалин)
-  let offT = null, low = Infinity;   // температура на початку вимкнення і найнижча відтоді
+  const p = prior && typeof prior === 'object' ? prior : { s: prior };
+  let state = p.s === 'unk' ? null : p.s ?? null, known = state;   // known — останній відомий стан (для прогалин)
+  let offT = state === 'off' && p.offT != null ? p.offT : null;   // температура на початку вимкнення
+  let low = offT != null ? (p.low ?? offT) : Infinity;             // найнижча відтоді
   const isRise = (d) => d >= POWER_STEP || (state === 'off' && offT != null && d >= Math.max(MIN_DROP, RISE_SHARE * (offT - low)));
   const set = (ts, s, extra) => { if (s !== state) { ev.push(Object.assign({ ts, s }, extra)); state = s; } if (s !== 'unk') known = s; };
   for (let i = 1; i < arr.length; i++) {
@@ -83,18 +88,23 @@ export function powerEvents(arr, prior = null) {
       set(arr[j].ts, s);
     }
   }
+  if (state === 'off' && arr.length) low = Math.min(low, arr[arr.length - 1].t);
+  ev.end = { s: state, offT, low };
   return ev;
 }
 
-// Стан наприкінці ряду (останній відомий): для переходу стану на наступну добу. null — подій не було.
+// Стан наприкінці ряду (останній відомий) для переходу на наступну добу: { s, offT, low } або null — подій не було.
 export function endState(arr) {
-  const ev = powerEvents(arr).filter((e) => e.s !== 'unk');
-  return ev.length ? ev[ev.length - 1].s : null;
+  const ev = powerEvents(arr), known = ev.filter((e) => e.s !== 'unk');
+  if (!known.length) return null;
+  const s = known[known.length - 1].s;
+  return s === 'off' && ev.end.s === 'off' ? ev.end : { s };
 }
 
 // Відрізки за проміжок [from, to). now — «зараз» для живого режиму (null в архіві).
 export function powerTimeline(arr, from, to, now, prior = 'unk') {
   const ev = powerEvents(arr, prior);
+  prior = prior && typeof prior === 'object' ? prior.s : prior;
   const end = now != null ? Math.min(to, now) : to;
   const last = arr.length ? arr[arr.length - 1].ts : null;
   // наживо: шлюз мовчить понад SILENCE — світла немає (попередньо)
