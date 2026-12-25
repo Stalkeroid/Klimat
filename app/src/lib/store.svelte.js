@@ -8,20 +8,23 @@ import { buildReal, buildDay, meanOf, latestOf, dayStartOf, getKey, saveKey, fet
 const empty = () => SENSORS.map(() => []);
 const HEATER = SENSORS.findIndex((s) => s.role === 'heater');
 
-// Стан світла на початок доби dayStart = стан наприкінці попередньої доби, де була хоч одна різка зміна
-// (ідемо назад день за днем, до 14 днів). Минулі доби не змінюються — результат кешуємо.
+// Стан світла на початок доби dayStart. Ідемо назад день за днем (до 14 днів) до доби, де була різка зміна сама по собі
+// (опора), а тоді вперед: кожна наступна доба отримує стан попередньої і передає свій кінцевий стан далі.
+// Так стан не «перестрибує» через добу, подія якої залежить від учорашнього стану. Минулі доби не змінюються — кешуємо.
 const priorCache = new Map();
 async function priorState(key, dayStart) {
   const id = key + '|' + dayStart;
   if (priorCache.has(id)) return priorCache.get(id);
+  const days = [];   // ряди батареї попередніх діб, від найближчої
   let st = 'unk';
   for (let k = 1; k <= 14; k++) {
-    const d = dayStartOf(dayStart - (k - 0.5) * 86400000);
-    const res = await fetchDay(key, d);
+    const res = await fetchDay(key, dayStartOf(dayStart - (k - 0.5) * 86400000));
     if (!res) break;
-    const s = endState(heaterSeries(res.raw, HEATER));
+    const arr = heaterSeries(res.raw, HEATER), s = endState(arr);
     if (s) { st = s; break; }
+    days.push(arr);
   }
+  if (st !== 'unk') for (let k = days.length - 1; k >= 0; k--) st = endState(days[k], st);
   priorCache.set(id, st);
   return st;
 }

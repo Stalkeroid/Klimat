@@ -93,9 +93,16 @@ export function powerEvents(arr, prior = null) {
   return ev;
 }
 
-// Стан наприкінці ряду (останній відомий) для переходу на наступну добу: { s, offT, low } або null — подій не було.
-export function endState(arr) {
-  const ev = powerEvents(arr), known = ev.filter((e) => e.s !== 'unk');
+// Стан наприкінці ряду (останній відомий) для переходу на наступну добу: { s, offT, low }.
+// Без prior: null, якщо подій не було. З prior (стан на початок ряду): стан наприкінці з урахуванням prior —
+// так доба, де подія залежить від учорашнього стану (вимкнення, що закінчилось після півночі), теж передає свій стан далі.
+export function endState(arr, prior = null) {
+  const ev = powerEvents(arr, prior);
+  if (prior != null) {
+    const e = ev.end;
+    return e.s === 'off' ? e : e.s ? { s: e.s } : prior;
+  }
+  const known = ev.filter((e) => e.s !== 'unk');
   if (!known.length) return null;
   const s = known[known.length - 1].s;
   return s === 'off' && ev.end.s === 'off' ? ev.end : { s };
@@ -111,8 +118,11 @@ export function powerTimeline(arr, from, to, now, prior = 'unk') {
   if (now != null && last != null && now - last > SILENCE) ev.push({ ts: last, s: 'off', silent: true });
   // після останнього заміру в архіві — невідомо
   if (now == null && last != null && last < end - SILENCE) ev.push({ ts: last, s: 'unk', gap: true });
+  // на початку доби довго немає даних (прогалина через північ) — невідомо до першого заміру, далі стан як був
+  const head = arr.length ? arr[0].ts : end, headGap = head - from > SILENCE;
+  if (headGap && arr.length) ev.unshift({ ts: head, s: prior || 'unk' });
   const segs = [];
-  let s = prior || 'unk', a = from;
+  let s = headGap ? 'unk' : prior || 'unk', a = from;
   const push = (b) => { if (b > a) { const p = segs[segs.length - 1]; if (p && p.s === s && p.b === a) p.b = b; else segs.push({ a, b, s }); } };
   for (const e of ev) {
     if (e.ts <= from) { s = e.s; continue; }
@@ -122,5 +132,5 @@ export function powerTimeline(arr, from, to, now, prior = 'unk') {
   push(end);
   // поточний стан і з якого часу
   const cur = ev.length ? ev[ev.length - 1] : null;
-  return { segs, state: cur ? cur.s : (prior || 'unk'), since: cur ? cur.ts : null, silent: !!(cur && cur.silent) };
+  return { segs, state: cur ? cur.s : headGap ? 'unk' : (prior || 'unk'), since: cur ? cur.ts : null, silent: !!(cur && cur.silent) };
 }
